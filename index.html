@@ -2912,9 +2912,14 @@ function ic(name, cls) {
             const chip = document.getElementById('pin-dist'); if (!chip) return;
             const d = deliveryDistance(); const b = currentBranch();
             if (d === null || !b) { chip.textContent = 'ลากหมุดไปที่ที่จะให้ส่ง'; return; }
+            if (distancePending()) {
+                chip.className = 'absolute top-2 left-1/2 -translate-x-1/2 z-[500] rounded-full px-3 py-1 text-[12px] font-bold shadow whitespace-nowrap bg-white text-[#153D32]';
+                chip.textContent = '⏳ กำลังคำนวณระยะทางตามถนน...';
+                return;
+            }
             const ok = d <= DELIVERY_RADIUS_KM;
             chip.className = 'absolute top-2 left-1/2 -translate-x-1/2 z-[500] rounded-full px-3 py-1 text-[12px] font-bold shadow whitespace-nowrap ' + (ok ? 'bg-[#153D32] text-white' : 'bg-[#E53935] text-white');
-            chip.textContent = `ห่างจาก${b.name} ${d.toFixed(1)} กม.` + (ok ? ' · ส่งฟรี' : ' · เกิน 5 กม.');
+            chip.textContent = `ตามถนน ${d.toFixed(1)} กม. จาก${b.name}` + (ok ? ' · ส่งฟรี' : ' · เกิน 5 กม.');
         }
         function drawBranchOnMap() {
             const b = currentBranch(); if (!pinMap || !b) return;
@@ -3000,7 +3005,8 @@ function ic(name, cls) {
             if (state.orderMode === 'delivery') {
                 const d = deliveryDistance();
                 if (d === null) return { msg: 'ปักหมุดตำแหน่งจัดส่งบนแผนที่' };
-                if (d > DELIVERY_RADIUS_KM) return { msg: `❌ อยู่นอกเขตส่ง (ห่าง ${d.toFixed(1)} กม. เกิน ${DELIVERY_RADIUS_KM} กม.) กดยืนยันไม่ได้`, bad: true };
+                if (distancePending()) return { msg: 'กำลังคำนวณระยะทางตามถนน...' };
+                if (d > DELIVERY_RADIUS_KM) return { msg: `❌ อยู่นอกเขตส่ง (ระยะทางตามถนน ${d.toFixed(1)} กม. เกิน ${DELIVERY_RADIUS_KM} กม.) กดยืนยันไม่ได้`, bad: true };
             }
             return null;
         }
@@ -3015,14 +3021,42 @@ function ic(name, cls) {
         }
         document.addEventListener('input', e => { if (e.target && /^cust-/.test(e.target.id)) refreshSubmitState(); });
 
+        // ===== ระยะทางขับรถตามถนนจริง (ระบบหลังบ้านคำนวณด้วย Google Maps) =====
+        // ระหว่างรอผลใช้ระยะเส้นตรงชั่วคราว · ถ้าคำนวณไม่ได้ใช้ระยะเส้นตรงเหมือนระบบหลังบ้าน
+        const roadKm = { key: '', km: null, pending: false, timer: 0 };
+        function roadKeyNow() {
+            const b = currentBranch();
+            return b && state.gps ? `${b.id}|${state.gps.lat.toFixed(4)}|${state.gps.lng.toFixed(4)}` : '';
+        }
+        function requestRoadKm() {
+            const key = roadKeyNow();
+            if (!key || key === roadKm.key) return;
+            Object.assign(roadKm, { key, km: null, pending: true });
+            clearTimeout(roadKm.timer);
+            roadKm.timer = setTimeout(async () => {
+                const [bid, lat, lng] = key.split('|');
+                let km = null;
+                try {
+                    const r = await (await fetch(`${API_URL}?action=dist&b=${encodeURIComponent(bid)}&lat=${lat}&lng=${lng}`)).json();
+                    if (r && r.ok && r.km != null) km = Number(r.km);
+                } catch (e) { /* ใช้ระยะเส้นตรงแทน */ }
+                if (roadKm.key !== key) return;
+                Object.assign(roadKm, { km, pending: false });
+                updateDistanceStatus();
+            }, 450);
+        }
+        function distancePending() { return roadKm.pending && roadKm.key === roadKeyNow(); }
+
         // ระยะจากสาขาถึงลูกค้า (null ถ้ายังไม่มี GPS)
         function deliveryDistance() {
             const b = currentBranch();
             if (!b || !state.gps) return null;
+            if (roadKm.key === roadKeyNow() && roadKm.km != null) return roadKm.km;
             return Math.round(distanceKm(b.lat, b.lng, state.gps.lat, state.gps.lng) * 10) / 10;
         }
 
         function updateDistanceStatus() {
+            if (API_URL && state.orderMode === 'delivery') requestRoadKm();
             const statusEl = document.getElementById('gps-status');
             if (pinMap) { drawBranchOnMap(); updatePinChip(); }
             refreshSubmitState();
@@ -3033,9 +3067,14 @@ function ic(name, cls) {
             }
             if (d === null) { statusEl.classList.add('hidden'); return; }
             const b = currentBranch();
+            if (distancePending()) {
+                statusEl.className = 'text-[11px] mt-1.5 rounded-lg px-2.5 py-1.5 bg-amber-50 text-amber-800 font-medium';
+                statusEl.textContent = `⏳ กำลังคำนวณระยะทางตามถนนจาก${b.name}...`;
+                return;
+            }
             if (d <= DELIVERY_RADIUS_KM) {
                 statusEl.className = 'text-[11px] mt-1.5 rounded-lg px-2.5 py-1.5 bg-[#EEF3E6] text-[#153D32] font-medium';
-                statusEl.textContent = `✓ แนบพิกัดแล้ว ห่างจาก${b.name} ${d} กม. อยู่ในพื้นที่ส่งฟรี`;
+                statusEl.textContent = `✓ แนบพิกัดแล้ว ระยะทางตามถนนจาก${b.name} ${d} กม. อยู่ในพื้นที่ส่งฟรี`;
                 return;
             }
             // นอกพื้นที่: แนะนำสาขาที่ใกล้และส่งได้
@@ -3043,7 +3082,7 @@ function ic(name, cls) {
                 .sort((p, q) => p.d - q.d)[0];
             const canSwitch = near && near.x.id !== b.id && near.d <= DELIVERY_RADIUS_KM;
             statusEl.className = 'text-[11px] mt-1.5 rounded-lg px-2.5 py-2 bg-red-50 border border-red-200 text-red-700';
-            statusEl.innerHTML = `<p class="font-semibold">อยู่นอกพื้นที่จัดส่งของ${esc(b.name)} (ห่าง ${d} กม. เกิน ${DELIVERY_RADIUS_KM} กม.)</p>
+            statusEl.innerHTML = `<p class="font-semibold">อยู่นอกพื้นที่จัดส่งของ${esc(b.name)} (ระยะทางตามถนน ${d} กม. เกิน ${DELIVERY_RADIUS_KM} กม.)</p>
                 <div class="flex flex-wrap gap-1.5 mt-1.5">
                     ${canSwitch ? `<button type="button" onclick="selectBranch('${near.x.id}')" class="px-2.5 py-1 rounded-full bg-[#153D32] text-white font-semibold">เปลี่ยนเป็น${esc(near.x.name)} (${near.d.toFixed(1)} กม.)</button>` : ''}
                     <button type="button" onclick="setOrderMode('pickup')" class="px-2.5 py-1 rounded-full bg-white border border-red-200 text-red-700 font-semibold">สั่งกลับบ้านแทน</button>
